@@ -77,7 +77,7 @@ def upload_markdown_files(
 
     file_ids = list(uploaded_map.values())
     if file_ids:
-        logger.info("Attaching %d files to Vector Store %s...", len(file_ids), vector_store_id)
+        logger.info("Waiting for OpenAI indexing (%d files)...", len(file_ids))
         batch = client.vector_stores.file_batches.create_and_poll(
             vector_store_id=vector_store_id,
             file_ids=file_ids,

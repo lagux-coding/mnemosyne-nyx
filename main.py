@@ -29,8 +29,9 @@ def setup_logging(log_path: Path = DEFAULT_LOG_PATH) -> None:
             logging.FileHandler(log_path, encoding="utf-8"),
         ],
     )
-    # Silence verbose per-request HTTP logs from OpenAI's underlying httpx client.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    # Silence verbose per-request HTTP logs from OpenAI's underlying HTTP client.
+    for noisy_logger in ("httpx", "httpx2", "httpcore", "httpcore2"):
+        logging.getLogger(noisy_logger).setLevel(logging.WARNING)
 
 
 def compute_hash(text: str) -> str:
