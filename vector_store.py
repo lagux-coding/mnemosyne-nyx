@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from dotenv import load_dotenv
-from openai import OpenAI
+from openai import NotFoundError, OpenAI
 
 CHUNK_SIZE_TOKENS = 600
 CHUNK_OVERLAP_TOKENS = 150
@@ -95,6 +95,19 @@ def upload_markdown_files(
         )
 
     return uploaded_map, estimated_total_chunks
+
+
+def remove_markdown_file(client: OpenAI, vector_store_id: str, file_id: str) -> None:
+    """Detach a file from the Vector Store and delete the underlying OpenAI file."""
+    try:
+        client.vector_stores.files.delete(vector_store_id=vector_store_id, file_id=file_id)
+    except NotFoundError:
+        logger.warning("File %s already absent from Vector Store %s", file_id, vector_store_id)
+
+    try:
+        client.files.delete(file_id)
+    except NotFoundError:
+        logger.warning("Raw file %s already deleted on OpenAI", file_id)
 
 
 if __name__ == "__main__":
