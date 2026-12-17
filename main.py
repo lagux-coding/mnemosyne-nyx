@@ -12,9 +12,25 @@ from scraper import DEFAULT_OUTPUT_DIR, ScrapedArticle, run_scrape
 from vector_store import get_client, remove_markdown_file, upload_markdown_files
 
 DEFAULT_STATE_PATH = Path("data/state.json")
+DEFAULT_LOG_PATH = Path("logs/daily_job.log")
 DEFAULT_VECTOR_STORE_NAME = "optibot-kb"
 
 logger = logging.getLogger(__name__)
+
+
+def setup_logging(log_path: Path = DEFAULT_LOG_PATH) -> None:
+    """Log job progress and results to both console and logs/daily_job.log."""
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+        handlers=[
+            logging.StreamHandler(),
+            logging.FileHandler(log_path, encoding="utf-8"),
+        ],
+    )
+    # Silence verbose per-request HTTP logs from OpenAI's underlying httpx client.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def compute_hash(text: str) -> str:
@@ -128,30 +144,33 @@ def sync_articles(
 
 
 def main() -> int:
+    setup_logging(DEFAULT_LOG_PATH)
     load_dotenv()
+    logger.info("=== Starting daily sync job ===")
 
-    limit_env = os.getenv("MAX_ARTICLES")
-    max_articles = int(limit_env) if limit_env and int(limit_env) > 0 else None
+    try:
+        limit_env = os.getenv("MAX_ARTICLES")
+        max_articles = int(limit_env) if limit_env and int(limit_env) > 0 else None
 
-    articles = run_scrape(output_dir=DEFAULT_OUTPUT_DIR, max_articles=max_articles)
+        articles = run_scrape(output_dir=DEFAULT_OUTPUT_DIR, max_articles=max_articles)
 
-    client = get_client()
-    state = load_state(DEFAULT_STATE_PATH)
-    vector_store_id = resolve_vector_store_id(client, saved_vs_id=state.get("vector_store_id"))
+        client = get_client()
+        state = load_state(DEFAULT_STATE_PATH)
+        vector_store_id = resolve_vector_store_id(client, saved_vs_id=state.get("vector_store_id"))
 
-    sync_articles(
-        articles=articles,
-        client=client,
-        vector_store_id=vector_store_id,
-        state_path=DEFAULT_STATE_PATH,
-        output_dir=DEFAULT_OUTPUT_DIR,
-    )
-    return 0
+        sync_articles(
+            articles=articles,
+            client=client,
+            vector_store_id=vector_store_id,
+            state_path=DEFAULT_STATE_PATH,
+            output_dir=DEFAULT_OUTPUT_DIR,
+        )
+        logger.info("=== Sync job succeeded ===")
+        return 0
+    except Exception as exc:
+        logger.exception("=== Sync job failed: %s ===", exc)
+        return 1
 
 
 if __name__ == "__main__":
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(message)s",
-    )
     raise SystemExit(main())
