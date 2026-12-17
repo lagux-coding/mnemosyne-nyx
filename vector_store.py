@@ -1,7 +1,7 @@
-"""Upload Markdown articles to an OpenAI Vector Store via API."""
-
 from __future__ import annotations
 
+import logging
+import math
 import os
 from pathlib import Path
 
@@ -10,6 +10,7 @@ from openai import OpenAI
 
 CHUNK_SIZE_TOKENS = 600
 CHUNK_OVERLAP_TOKENS = 150
+CHARS_PER_TOKEN_ESTIMATE = 4
 CHUNKING_STRATEGY = {
     "type": "static",
     "static": {
@@ -17,6 +18,19 @@ CHUNKING_STRATEGY = {
         "chunk_overlap_tokens": CHUNK_OVERLAP_TOKENS,
     },
 }
+
+logger = logging.getLogger(__name__)
+
+
+def estimate_chunks(text: str) -> int:
+    """Estimate chunk count from text length using configured token size and overlap."""
+    if not text:
+        return 0
+    estimated_tokens = max(1, math.ceil(len(text) / CHARS_PER_TOKEN_ESTIMATE))
+    if estimated_tokens <= CHUNK_SIZE_TOKENS:
+        return 1
+    step = CHUNK_SIZE_TOKENS - CHUNK_OVERLAP_TOKENS
+    return 1 + math.ceil((estimated_tokens - CHUNK_SIZE_TOKENS) / step)
 
 
 def get_client() -> OpenAI:
@@ -41,21 +55,60 @@ def upload_markdown_file(client: OpenAI, vector_store_id: str, file_path: Path):
     return vs_file
 
 
+def upload_markdown_files(
+    client: OpenAI,
+    vector_store_id: str,
+    file_paths: list[Path],
+) -> tuple[dict[str, str], int]:
+    """Upload multiple Markdown files and attach them in a Vector Store batch."""
+    uploaded_map: dict[str, str] = {}
+    estimated_total_chunks = 0
+
+    for idx, file_path in enumerate(file_paths, start=1):
+        text = file_path.read_text(encoding="utf-8")
+        estimated_total_chunks += estimate_chunks(text)
+
+        with file_path.open("rb") as f:
+            uploaded = client.files.create(file=f, purpose="assistants")
+        uploaded_map[file_path.name] = uploaded.id
+
+        if idx % 50 == 0 or idx == len(file_paths):
+            logger.info("Uploaded raw files: %d/%d", idx, len(file_paths))
+
+    file_ids = list(uploaded_map.values())
+    if file_ids:
+        logger.info("Attaching %d files to Vector Store %s...", len(file_ids), vector_store_id)
+        batch = client.vector_stores.file_batches.create_and_poll(
+            vector_store_id=vector_store_id,
+            file_ids=file_ids,
+            chunking_strategy=CHUNKING_STRATEGY,
+        )
+        vs = client.vector_stores.retrieve(vector_store_id)
+        logger.info(
+            "Batch status=%s | completed=%d failed=%d total=%d | estimated_chunks=%d | store_usage_bytes=%d",
+            batch.status,
+            batch.file_counts.completed,
+            batch.file_counts.failed,
+            batch.file_counts.total,
+            estimated_total_chunks,
+            vs.usage_bytes,
+        )
+
+    return uploaded_map, estimated_total_chunks
+
+
 if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+    )
     client = get_client()
     vector_store_id = os.getenv("VECTOR_STORE_ID")
     if not vector_store_id:
         raise ValueError("Missing VECTOR_STORE_ID in environment.")
 
-    sample_files = sorted(Path("data/articles").glob("*.md"))
-    if not sample_files:
+    article_files = sorted(Path("data/articles").glob("*.md"))
+    if not article_files:
         raise FileNotFoundError("No .md files found in data/articles/. Run scraper.py first.")
 
-    test_file = sample_files[0]
-    print(f"Uploading test file: {test_file.name}")
-
-    result = upload_markdown_file(client, vector_store_id, test_file)
-    print(f"File ID     : {result.id}")
-    print(f"Status      : {result.status}")
-    print(f"Usage bytes : {result.usage_bytes}")
-    print(f"Last error  : {result.last_error}")
+    upload_markdown_files(client, vector_store_id, article_files)
